@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SciML: Universal Differential Equations (UDE)</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --bg-color: #0b0f19;
+            --card-bg: #161f33;
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --accent: #ec4899; /* SciML Pink */
+            --accent-cyan: #06b6d4;
+        }
+        body { font-family: 'Inter', sans-serif; background: var(--bg-color); color: var(--text-main); margin: 0; display: flex; }
+        #sidebar { width: 340px; background: var(--card-bg); padding: 25px; border-right: 1px solid #2e3c56; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; }
+        #main { flex-grow: 1; padding: 40px; display: flex; flex-direction: column; align-items: center; gap: 20px; }
+        .card { background: var(--card-bg); border-radius: 16px; padding: 25px; width: 100%; max-width: 900px; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3); border: 1px solid #2e3c56; }
+        h1 { color: var(--accent-cyan); margin-top: 0; font-size: 1.5rem; }
+        h2 { color: var(--accent); margin-top: 0; font-size: 1.3rem;}
+        .control-group { margin-bottom: 20px; }
+        label { display: block; font-size: 0.85rem; color: var(--text-muted); margin-bottom: 8px; }
+        input[type="range"] { width: 100%; accent-color: var(--accent); }
+        button { background: linear-gradient(135deg, var(--accent), #d946ef); color: white; font-weight: bold; cursor: pointer; border: none; padding: 12px; border-radius: 8px; transition: 0.3s; width: 100%; font-size: 1rem; }
+        button:hover { opacity: 0.9; transform: translateY(-1px); }
+        .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: auto; padding-top: 20px; border-top: 1px solid #2e3c56; font-family: monospace; }
+        .stat-box { background: #1e293b; padding: 10px; border-radius: 6px; text-align: center; }
+        .stat-label { font-size: 0.75rem; color: var(--text-muted); display: block; }
+        .stat-value { font-size: 1.1rem; color: var(--accent-cyan); font-weight: bold; }
+        .math-block { background: #0b0f19; padding: 12px; border-radius: 8px; font-family: 'Courier New', Courier, monospace; font-size: 0.9rem; color: #38bdf8; margin-bottom: 15px; }
+    </style>
+</head>
+<body>
+
+<div id="sidebar">
+    <h1>UDE Lab : SciML</h1>
+    <p style="font-size: 0.85rem; color: var(--text-muted); line-height: 1.5;">We know the physical growth rate, but the death rate is unknown. The Neural Network will learn the missing physics!</p>
+    
+    <div class="math-block">
+        dx/dt = r*x - NN(x)
+    </div>
+
+    <div class="control-group">
+        <label>Known Growth Rate (r): <span id="rVal">0.7</span></label>
+        <input type="range" id="growthRate" min="0.1" max="1.5" step="0.1" value="0.7">
+    </div>
+
+    <div class="control-group">
+        <label>True Missing Physics Complexity</label>
+        <input type="range" id="complexity" min="1" max="3" step="1" value="2">
+        <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">
+            <span>Linear</span><span>Quadratic</span><span>Cubic</span>
+        </div>
+    </div>
+
+    <button id="trainBtn">Train UDE</button>
+    
+    <div class="stats-grid">
+        <div class="stat-box">
+            <span class="stat-label">Epoch</span>
+            <span class="stat-value" id="epochValue">0</span>
+        </div>
+        <div class="stat-box">
+            <span class="stat-label">Loss</span>
+            <span class="stat-value" id="lossValue">0.000</span>
+        </div>
+    </div>
+</div>
+
+<div id="main">
+    <div class="card">
+        <h2>1. Trajectory Discovery (State vs Time)</h2>
+        <p style="font-size: 0.85rem; color: var(--text-muted); margin-top: -10px;">The UDE network must align its dynamic trajectory with the observed real-world experimental data.</p>
+        <canvas id="trajectoryChart" height="110"></canvas>
+    </div>
+
+    <div class="card">
+        <h2>2. Physics Extraction (Learned Force vs State)</h2>
+        <p style="font-size: 0.85rem; color: var(--text-muted); margin-top: -10px;">This shows the actual function the Neural Network is yielding. Can it discover the exact shape of the missing equation?</p>
+        <canvas id="physicsChart" height="110"></canvas>
+    </div>
+</div>
+
+<script>
+    let model;
+    let training = false;
+    
+    const trajCtx = document.getElementById('trajectoryChart').getContext('2d');
+    const physCtx = document.getElementById('physicsChart').getContext('2d');
+    
+    // Generate synthetic "Real World" Data (The truth we want to find)
+    const t_steps = 30;
+    const dt = 0.1;
+    
+    function generateTruthData(r, complexity) {
+        let x = 0.5; // initial state
+        const data = [];
+        for(let i=0; i<t_steps; i++) {
+            data.push(x);
+            // The true missing physics we hide from the network:
+            let missingPhysics = 0;
+            if (complexity == 1) missingPhysics = 0.5 * x;
+            if (complexity == 2) missingPhysics = 0.6 * x * x;
+            if (complexity == 3) missingPhysics = 0.4 * x * x * x;
+            
+            let dxdt = r * x - missingPhysics;
+            x += dxdt * dt; 
+        }
+        return data;
+    }
+
+    // Chart 1: Trajectory
+    const trajChart = new Chart(trajCtx, {
+        type: 'line',
+        data: {
+            labels: Array.from({length: t_steps}, (_, i) => (i*dt).toFixed(1)),
+            datasets: [
+                { label: 'Observed Data (Truth)', borderColor: '#94a3b8', data: [], borderDash: [5, 5], fill: false },
+                { label: 'UDE Prediction', borderColor: '#ec4899', data: [], fill: false, tension: 0.2 }
+            ]
+        },
+        options: { scales: { y: { grid: { color: '#2e3c56' } }, x: { grid: { color: '#2e3c56' } } } }
+    });
+
+    // Chart 2: Extracted Physics
+    const physChart = new Chart(physCtx, {
+        type: 'line',
+        data: {
+            labels: Array.from({length: 20}, (_, i) => (i/10).toFixed(1)), // x from 0 to 2
+            datasets: [
+                { label: 'True Missing Function', borderColor: '#06b6d4', data: [], borderDash: [5, 5], fill: false },
+                { label: 'NN Learned Function', borderColor: '#a855f7', data: [], fill: false, tension: 0.3 }
+            ]
+        },
+        options: { scales: { y: { grid: { color: '#2e3c56' } }, x: { grid: { color: '#2e3c56' } } } }
+    });
+
+    function updateTruthCharts() {
+        const r = parseFloat(document.getElementById('growthRate').value);
+        const comp = parseInt(document.getElementById('complexity').value);
+        const truthTraj = generateTruthData(r, comp);
+        
+        trajChart.data.datasets[0].data = truthTraj;
+        trajChart.update();
+
+        // Update true physics line
+        const xVals = Array.from({length: 20}, (_, i) => i/10);
+        const truePhys = xVals.map(x => {
+            if (comp == 1) return 0.5 * x;
+            if (comp == 2) return 0.6 * x * x;
+            if (comp == 3) return 0.4 * x * x * x;
+        });
+        physChart.data.datasets[0].data = truePhys;
+        physChart.update();
+    }
+
+    // Neural Network to represent the missing physics U(x)
+    function buildUDEModel() {
+        const m = tf.sequential();
+        m.add(tf.layers.dense({units: 16, activation: 'tanh', inputShape: [1]}));
+        m.add(tf.layers.dense({units: 1})); // Output is the missing force
+        return m;
+    }
+
+    async function trainUDE() {
+        if (training) return;
+        training = true;
+        
+        model = buildUDEModel();
+        const optimizer = tf.train.adam(0.03);
+        
+        const r = parseFloat(document.getElementById('growthRate').value);
+        const truthNodes = trajChart.data.datasets[0].data;
+
+        for (let epoch = 0; epoch < 200; epoch++) {
+            if (!training) break;
+
+            let lossVal = 0;
+
+            const cost = optimizer.minimize(() => {
+                let x_sim = tf.scalar(0.5); // Fixed initial condition
+                let total_loss = tf.scalar(0);
+
+                for (let i = 0; i < t_steps; i++) {
+                    // 1. Calculate the loss between simulation and real data at this step
+                    const truth_i = tf.scalar(truthNodes[i]);
+                    total_loss = total_loss.add(tf.squaredDifference(x_sim, truth_i));
+
+                    // 2. Physics-Informed Euler Step: dx = [r*x - NN(x)] * dt
+                    const nn_output = model.predict(x_sim.reshape([1, 1]));
+                    const dxdt = x_sim.mul(tf.scalar(r)).sub(nn_output.reshape([]));
+                    x_sim = x_sim.add(dxdt.mul(tf.scalar(dt)));
+                }
+                return total_loss;
+            }, true);
+
+            lossVal = cost.dataSync()[0];
+
+            if (epoch % 5 === 0) {
+                document.getElementById('lossValue').innerText = lossVal.toFixed(4);
+                document.getElementById('epochValue').innerText = epoch;
+                
+                // Update live simulation graphs
+                updateLiveInference(r);
+            }
+            await tf.nextFrame();
+        }
+        document.getElementById('trainBtn').innerText = "Train UDE";
+        training = false;
+    }
+
+    function updateLiveInference(r) {
+        tf.tidy(() => {
+            // Update Trajectory
+            let x = 0.5;
+            const UDE_traj = [];
+            for(let i=0; i<t_steps; i++) {
+                UDE_traj.push(x);
+                const nn_out = model.predict(tf.tensor2d([[x]])).dataSync()[0];
+                let dxdt = r * x - nn_out;
+                x += dxdt * dt;
+            }
+            trajChart.data.datasets[1].data = UDE_traj;
+            trajChart.update();
+
+            // Update Physics Function
+            const xVals = Array.from({length: 20}, (_, i) => i/10);
+            const testTensor = tf.tensor2d(xVals.map(v => [v]));
+            const learnedPhys = model.predict(testTensor).dataSync();
+            physChart.data.datasets[1].data = Array.from(learnedPhys);
+            physChart.update();
+        });
+    }
+
+    // Event Listeners
+    document.getElementById('growthRate').addEventListener('input', (e) => {
+        document.getElementById('rVal').innerText = e.target.value;
+        updateTruthCharts();
+    });
+    document.getElementById('complexity').addEventListener('input', updateTruthCharts);
+    document.getElementById('trainBtn').onclick = () => {
+        document.getElementById('trainBtn').innerText = "Solving...";
+        trainUDE();
+    };
+
+    // Init
+    updateTruthCharts();
+</script>
+</body>
+</html>
